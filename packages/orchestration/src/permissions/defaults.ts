@@ -73,11 +73,6 @@ export const DEFAULT_PERMISSIONS: PermissionConfig = {
     "trade.reject_plan",
     "trade.get_plan",
 
-    // D-9 spike：沙盒（ADR-0020 第二道运行隔离）
-    // 60s 内的运行允许（spike + 临时计算）；更长走 ask（人工审批）。
-    // 第一道 AST 审计 + 第三道协议契约校验留给 Phase B 接入。
-    "sandbox.run_code(timeoutMs<=60000)",
-
     // 玄学彩蛋（六爻 / 塔罗）—— 纯娱乐、本地确定性、不碰钱不碰数据，allow
     "divination.*",
   ],
@@ -86,6 +81,9 @@ export const DEFAULT_PERMISSIONS: PermissionConfig = {
     // D-8a 暂无 live 引擎；规则提前写好作 forward-compat
     "live.submit_order(notional<1000)",
     "risk.update_config",
+
+    // 沙盒代码执行：任何代码执行均需显式人工审批（ask），不可自动放行
+    "sandbox.run_code",
 
     // D-9 · 候选 → 正式策略（ADR-0018 / D-9.1b：askUserChoice 接通后改回 ask）
     // 后端硬校验仍在（fitness IS NOT NULL + status='candidate'）作为第二道防线

@@ -3,8 +3,8 @@
  *
  * 执行流（每一道失败立刻短路返回，附带 stage 字段）：
  *
- *   1. PermissionEngine → predicate `sandbox.run_code(timeoutMs<=60000)` allow，超长 ask
- *   2. **第一道** `audit.auditCode()` → AST 白名单 / 危险节点 / requireFunctions
+ *   1. PermissionEngine → `sandbox.run_code` 默认全部走 ask（需人工审批）
+ *   2. **第一道** `audit.auditCode()` → AST 白名单 / 危险节点 / requireFunctions（node 直接拒绝）
  *   3. **第二道** `SandboxProvider.execute()` → 进程级隔离 + 超时 SIGKILL（默认 LocalSubprocess）
  *   4. **第三道** `contracts.verifyContract()` → 返回值 schema 校验（raw 跳过）
  *
@@ -44,19 +44,19 @@ export const sandboxRunCodeTool = createTool({
 
     坑：
     - python 代码必须只 import 白名单（math/numpy/pandas/scipy/statistics/collections/itertools/...）
-    - node 当前**不审计**（仅靠运行时隔离）；strategy_v1 contract 也不限制语言
+    - node 本地执行已按安全策略禁用，调用会直接失败
     - contractSchema='strategy_v1' 时 stdout **必须**是一行 JSON：{"version":"strategy_v1","signals":[...]}
   `.trim(),
   inputSchema: z.object({
     code: z.string().min(1).describe("待执行源码"),
-    language: LanguageSchema.describe("python 走 python3 -c；node 走 node -e（node 跳审计）"),
+    language: LanguageSchema.describe("python 走 AST 审计 + python3 -c；node 已按安全策略禁用"),
     timeoutMs: z
       .number()
       .int()
       .min(100)
       .max(300_000)
       .default(DEFAULT_SANDBOX_TIMEOUT_MS)
-      .describe("超时（毫秒），默认 30000；>60000 走 permission ask"),
+      .describe("超时（毫秒），默认 30000；所有调用均需人工审批（ask）"),
     contractSchema: ContractKindSchema.default("raw").describe(
       "返回值契约：raw=不校验；strategy_v1=要求 stdout 是 JSON {version:'strategy_v1',signals:[...]}",
     ),
@@ -69,7 +69,7 @@ export const sandboxRunCodeTool = createTool({
   }),
   execute: async (inputData) => {
     // ──────────────────────────────────────────
-    // 第一道：AST 审计（python 真审；node 跳过）
+    // 第一道：AST 审计（python 真审；node 直接拒绝）
     // ──────────────────────────────────────────
     const audit = await auditCode(inputData.code, {
       language: inputData.language,

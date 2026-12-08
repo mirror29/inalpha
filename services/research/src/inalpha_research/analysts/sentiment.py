@@ -27,6 +27,7 @@ from inalpha_shared import get_logger
 from ..researchers.base import infer_asset_type
 from .base import Analyst
 from .untrusted_evidence import UNTRUSTED_EVIDENCE_RULES, render_untrusted_evidence
+from .utils import wrap_untrusted_evidence
 
 _logger = get_logger(__name__)
 
@@ -270,13 +271,17 @@ def _format_user_prompt_with_fng(
     news: list[dict[str, Any]] | None = None,
 ) -> str:
     news_block = _render_news_block(news or [])
+    classification = wrap_untrusted_evidence(
+        str(latest.get("value_classification") or ""),
+        source="crypto_fng_classification",
+    )
     return (
         f"asset: {symbol}\n"
         f"market_type: {market_type}\n"
         f"as_of: {as_of.isoformat()}\n\n"
         f"crypto_fng:\n"
         f"  latest_value: {latest.get('value')}\n"
-        f"  classification: {latest.get('value_classification')}\n"
+        f"  classification: {classification}\n"
         f"  timestamp: {latest.get('timestamp')}\n"
         f"  trend_snapshot: {trend}\n"
         f"  recent_30d_values (newest first): {recent_values}\n\n"

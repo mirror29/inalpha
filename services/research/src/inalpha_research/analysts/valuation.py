@@ -24,6 +24,7 @@ from datetime import datetime
 
 from ..researchers.base import infer_asset_type
 from .base import Analyst
+from .untrusted_evidence import UNTRUSTED_EVIDENCE_RULES
 from .utils import fundamentals_route, render_financial_indicators, render_web_results
 
 _SYSTEM = """
@@ -89,7 +90,7 @@ Rules for factors:
 - ``horizon`` is normally "position" (valuation re-rates slowly).
 - If you lack live peer / historical data, lower ``strength`` and ``confidence``; do not
   invent multiples.
-""".strip()
+""".strip() + "\n\n" + UNTRUSTED_EVIDENCE_RULES
 
 
 class ValuationAnalyst(Analyst):

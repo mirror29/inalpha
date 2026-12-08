@@ -10,7 +10,11 @@ export {
   type SandboxProvider,
 } from "./provider.js";
 
-export { LocalSubprocessProvider } from "./local.js";
+export {
+  ALLOWED_SANDBOX_ENV_KEYS,
+  LocalSubprocessProvider,
+  buildMinimalSandboxEnv,
+} from "./local.js";
 
 export {
   getSandboxProvider,

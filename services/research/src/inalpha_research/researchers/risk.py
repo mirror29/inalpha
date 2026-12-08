@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from ..analysts.untrusted_evidence import UNTRUSTED_EVIDENCE_RULES
 from .base import AssetType, Researcher
 
 _ASSET_LABEL: dict[AssetType, str] = {
@@ -53,7 +54,7 @@ Return ONLY a JSON object:
 {{"argument": "<your full risk challenge as one paragraph>"}}
 
 Do not add any other keys.
-""".strip()
+""".strip() + "\n\n" + UNTRUSTED_EVIDENCE_RULES
 
 
 class RiskResearcher(Researcher):

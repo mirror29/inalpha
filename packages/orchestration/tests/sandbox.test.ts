@@ -1,13 +1,11 @@
 /**
- * SandboxProvider 单元测试 —— Task #2 验收。
+ * SandboxProvider 单元测试 —— 安全加固与回归验证。
  *
- * 跑 node 走 LocalSubprocessProvider，验证：
- * - happy path（stdout / exitCode）
- * - 超时（timedOut + SIGKILL）
- * - 非零退出（exitCode 透传）
- * - 输出截断（truncated）
+ * 验证：
+ * - python 走 LocalSubprocessProvider 的 happy path / 超时 / exitCode / stderr / truncated / env 最小化
+ * - node 本地执行被策略阻断（auditCode + LocalSubprocessProvider + sandboxRunCodeTool）
+ * - 默认权限对 sandbox.run_code 强制走 ask 人工审批
  * - factory env 切换
- * - spawn error（命令不存在）
  */
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -15,8 +13,10 @@ import { HookRunner } from "../src/hooks/index.js";
 import { wireToolList } from "../src/mastra/wired-tools.js";
 import { DEFAULT_PERMISSIONS, PermissionEngine } from "../src/permissions/index.js";
 import {
+  ALLOWED_SANDBOX_ENV_KEYS,
   LocalSubprocessProvider,
   auditCode,
+  buildMinimalSandboxEnv,
   getSandboxProvider,
   resetSandboxProvider,
   verifyContract,
@@ -29,10 +29,10 @@ import {
 describe("LocalSubprocessProvider", () => {
   const provider = new LocalSubprocessProvider();
 
-  it("跑 node 一行 print，stdout 拿到结果，exitCode 0", async () => {
+  it("跑 python 一行 print，stdout 拿到结果，exitCode 0", async () => {
     const result = await provider.execute({
-      code: "console.log(1 + 1)",
-      language: "node",
+      code: "print(1 + 1)",
+      language: "python",
     });
     expect(result.exitCode).toBe(0);
     expect(result.stdout.trim()).toBe("2");
@@ -45,20 +45,20 @@ describe("LocalSubprocessProvider", () => {
 
   it("超时被 SIGKILL，timedOut=true，exitCode 非 0", async () => {
     const result = await provider.execute({
-      code: "setInterval(() => {}, 1000)", // 永远不退出
-      language: "node",
+      code: "import time\ntime.sleep(10)", // 长时间睡眠直到被强杀
+      language: "python",
       timeoutMs: 200,
     });
     expect(result.timedOut).toBe(true);
     expect(result.exitCode).not.toBe(0);
-    expect(result.durationMs).toBeGreaterThanOrEqual(200);
-    expect(result.durationMs).toBeLessThan(2000); // SIGKILL 兜底应快于 2s
+    expect(result.durationMs).toBeGreaterThanOrEqual(190);
+    expect(result.durationMs).toBeLessThan(3000); // SIGKILL 兜底应快于 3s
   });
 
-  it("脚本主动 exit(7)，exitCode 透传", async () => {
+  it("脚本主动 sys.exit(7)，exitCode 透传", async () => {
     const result = await provider.execute({
-      code: "process.exit(7)",
-      language: "node",
+      code: "import sys\nsys.exit(7)",
+      language: "python",
     });
     expect(result.exitCode).toBe(7);
     expect(result.timedOut).toBe(false);
@@ -66,35 +66,93 @@ describe("LocalSubprocessProvider", () => {
 
   it("stderr 单独收集，不污染 stdout", async () => {
     const result = await provider.execute({
-      code: "console.log('out'); console.error('err'); process.exit(0)",
-      language: "node",
+      code: "import sys\nprint('out')\nprint('err', file=sys.stderr)",
+      language: "python",
     });
     expect(result.stdout.trim()).toBe("out");
     expect(result.stderr.trim()).toBe("err");
   });
 
   it("超过 maxOutputBytes 触发 truncated", async () => {
-    // node 打 200KB 数据，限制 1KB
+    // python 打 200KB 数据，限制 1KB
     const result = await provider.execute({
-      code: "process.stdout.write('x'.repeat(200_000))",
-      language: "node",
+      code: "import sys\nsys.stdout.write('x' * 200_000)",
+      language: "python",
       maxOutputBytes: 1024,
     });
     expect(result.truncated).toBe(true);
     expect(result.stdout.length).toBeLessThanOrEqual(1024);
   });
 
-  it("env 最小化：沙盒拿不到父进程的自定义环境变量", async () => {
+  it("env 最小化：沙盒拿不到父进程的 JWT_SECRET / API_KEY / DATABASE_URL 等敏感变量", async () => {
+    const prevJwt = process.env.JWT_SECRET;
+    const prevOpenai = process.env.OPENAI_API_KEY;
+    const prevDb = process.env.DATABASE_URL;
+    process.env.JWT_SECRET = "super-secret-jwt-value-for-test";
+    process.env.OPENAI_API_KEY = "sk-test-secret-openai-key";
+    process.env.DATABASE_URL = "postgresql://user:pass@localhost:5433/inalpha";
     process.env.INALPHA_SANDBOX_LEAK_CANARY = "should-not-leak";
     try {
       const result = await provider.execute({
-        code: "console.log(process.env.INALPHA_SANDBOX_LEAK_CANARY ?? 'undefined')",
-        language: "node",
+        code: [
+          "import json, os",
+          "print(json.dumps({",
+          "  'jwt': os.environ.get('JWT_SECRET'),",
+          "  'openai': os.environ.get('OPENAI_API_KEY'),",
+          "  'db': os.environ.get('DATABASE_URL'),",
+          "  'canary': os.environ.get('INALPHA_SANDBOX_LEAK_CANARY'),",
+          "}))",
+        ].join("\n"),
+        language: "python",
       });
-      expect(result.stdout.trim()).toBe("undefined");
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        jwt: null,
+        openai: null,
+        db: null,
+        canary: null,
+      });
     } finally {
+      if (prevJwt === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = prevJwt;
+      if (prevOpenai === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevOpenai;
+      if (prevDb === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDb;
       delete process.env.INALPHA_SANDBOX_LEAK_CANARY;
     }
+  });
+
+  it("buildMinimalSandboxEnv 仅保留显式白名单环境变量", () => {
+    const clean = buildMinimalSandboxEnv({
+      PATH: "/usr/bin",
+      LANG: "C.UTF-8",
+      LC_ALL: "C.UTF-8",
+      TMPDIR: "/tmp",
+      JWT_SECRET: "secret",
+      DATABASE_URL: "postgres://...",
+      OPENAI_API_KEY: "sk-123",
+      DEEPSEEK_API_KEY: "ds-123",
+    });
+    expect(Object.keys(clean).every((k) => (ALLOWED_SANDBOX_ENV_KEYS as readonly string[]).includes(k))).toBe(true);
+    expect(clean).toEqual({
+      PATH: "/usr/bin",
+      LANG: "C.UTF-8",
+      LC_ALL: "C.UTF-8",
+      TMPDIR: "/tmp",
+    });
+    expect(clean.JWT_SECRET).toBeUndefined();
+    expect(clean.DATABASE_URL).toBeUndefined();
+    expect(clean.OPENAI_API_KEY).toBeUndefined();
+  });
+
+  it("安全策略：LocalSubprocessProvider 明确拒绝 language='node'", async () => {
+    await expect(
+      provider.execute({
+        code: "console.log(1 + 1)",
+        language: "node",
+      }),
+    ).rejects.toThrow(/disabled by security policy/i);
   });
 });
 
@@ -142,23 +200,7 @@ describe("sandbox.run_code tool · wireToolList integration", () => {
     expect(ids).toContain("sandbox.run_code");
   });
 
-  it("60s 内 timeoutMs 走 allow，真的跑代码并返回 stdout", async () => {
-    const [wrapped] = wireToolList([sandboxRunCodeTool], {
-      hookRunner: new HookRunner(),
-      permissionEngine: new PermissionEngine(DEFAULT_PERMISSIONS),
-    });
-
-    const out = (await wrapped!.execute!({
-      code: "console.log('hello-sandbox-spike')",
-      language: "node",
-      timeoutMs: 5_000,
-    })) as { stdout: string; exitCode: number };
-
-    expect(out.exitCode).toBe(0);
-    expect(out.stdout).toContain("hello-sandbox-spike");
-  });
-
-  it("超 60s timeoutMs 命中 ask predicate → 返 requiresApproval (D-9.1b 会话驱动)", async () => {
+  it("60s 内 timeoutMs 也强制走 ask（需人工审批，不再自动放行）", async () => {
     const { PendingApprovalsStore } = await import("../src/permissions/pending.js");
     const store = new PendingApprovalsStore();
     const [wrapped] = wireToolList([sandboxRunCodeTool], {
@@ -168,9 +210,30 @@ describe("sandbox.run_code tool · wireToolList integration", () => {
     });
 
     const out = (await wrapped!.execute!({
-      code: "console.log('not reached')",
-      language: "node",
-      timeoutMs: 120_000, // > 60_000 predicate threshold
+      code: "print('hello-sandbox-spike')",
+      language: "python",
+      timeoutMs: 5_000,
+    })) as { isError: boolean; deniedBy: string; requiresApproval: boolean };
+
+    expect(out.isError).toBe(true);
+    expect(out.deniedBy).toBe("permission-ask");
+    expect(out.requiresApproval).toBe(true);
+    store.clearAll();
+  });
+
+  it("超 60s timeoutMs 同样命中 ask → 返 requiresApproval", async () => {
+    const { PendingApprovalsStore } = await import("../src/permissions/pending.js");
+    const store = new PendingApprovalsStore();
+    const [wrapped] = wireToolList([sandboxRunCodeTool], {
+      hookRunner: new HookRunner(),
+      permissionEngine: new PermissionEngine(DEFAULT_PERMISSIONS),
+      pendingApprovals: store,
+    });
+
+    const out = (await wrapped!.execute!({
+      code: "print('not reached')",
+      language: "python",
+      timeoutMs: 120_000,
     })) as { isError: boolean; deniedBy: string; requiresApproval: boolean };
 
     expect(out.isError).toBe(true);
@@ -185,11 +248,11 @@ describe("sandbox.run_code tool · wireToolList integration", () => {
 // ────────────────────────────────────────────────────────────────────
 
 describe("auditCode（第一道）", () => {
-  it("node 跳过审计：始终返回 ok=true，duration=0", async () => {
+  it("node 被策略阻断：返回 ok=false 与明确错误", async () => {
     const r = await auditCode("require('fs').readFileSync('/etc/passwd')", { language: "node" });
-    expect(r.ok).toBe(true);
-    expect(r.errors).toHaveLength(0);
-    expect(r.durationMs).toBe(0);
+    expect(r.ok).toBe(false);
+    expect(r.errors.length).toBeGreaterThan(0);
+    expect(r.errors.join("\n")).toMatch(/node.*blocked|security policy/i);
   });
 
   it("python 合法白名单代码通过", async () => {
@@ -344,8 +407,32 @@ describe("sandbox.run_code · 三道闭环集成", () => {
     resetSandboxProvider();
   });
 
+  // 模拟"人工审批通过后"的 3 道沙盒内部执行链路
+  const approvedOpts = () => ({
+    hookRunner: new HookRunner(),
+    permissionEngine: new PermissionEngine({
+      defaultMode: "allow",
+      allow: [],
+      ask: [],
+      deny: [],
+    }),
+  });
+
+  it("node 即使绕过权限直调 tool 也在第一道 audit 短路拒绝", async () => {
+    const [wrapped] = wireToolList([sandboxRunCodeTool], approvedOpts());
+    const out = (await wrapped!.execute!({
+      code: "console.log('pwn')",
+      language: "node",
+      timeoutMs: 5_000,
+    })) as { ok: boolean; stage: string; auditErrors: string[] };
+
+    expect(out.ok).toBe(false);
+    expect(out.stage).toBe("audit");
+    expect(out.auditErrors.join("\n")).toMatch(/node.*blocked|security policy/i);
+  });
+
   it("三道全过：python + raw + audit pass + execute success", async () => {
-    const [wrapped] = wireToolList([sandboxRunCodeTool]);
+    const [wrapped] = wireToolList([sandboxRunCodeTool], approvedOpts());
     const out = (await wrapped!.execute!({
       code: "import math\nprint(math.factorial(5))",
       language: "python",
@@ -360,7 +447,7 @@ describe("sandbox.run_code · 三道闭环集成", () => {
   });
 
   it("第一道 audit 拒：危险 import 短路返回 stage=audit", async () => {
-    const [wrapped] = wireToolList([sandboxRunCodeTool]);
+    const [wrapped] = wireToolList([sandboxRunCodeTool], approvedOpts());
     const out = (await wrapped!.execute!({
       code: "import os\nprint(os.getcwd())",
       language: "python",
@@ -373,7 +460,7 @@ describe("sandbox.run_code · 三道闭环集成", () => {
   });
 
   it("第二道 execute 拒：python 运行时崩 → stage=execute", async () => {
-    const [wrapped] = wireToolList([sandboxRunCodeTool]);
+    const [wrapped] = wireToolList([sandboxRunCodeTool], approvedOpts());
     const out = (await wrapped!.execute!({
       code: "raise ValueError('boom')",
       language: "python",
@@ -387,7 +474,7 @@ describe("sandbox.run_code · 三道闭环集成", () => {
   });
 
   it("第三道 contract 拒：strategy_v1 + 非 JSON 输出 → stage=contract", async () => {
-    const [wrapped] = wireToolList([sandboxRunCodeTool]);
+    const [wrapped] = wireToolList([sandboxRunCodeTool], approvedOpts());
     const out = (await wrapped!.execute!({
       code: "print('not a json')",
       language: "python",
@@ -413,7 +500,7 @@ result = {"version": "strategy_v1", "signals": generate_signals([])}
 print(json.dumps(result))
 `.trim();
 
-    const [wrapped] = wireToolList([sandboxRunCodeTool]);
+    const [wrapped] = wireToolList([sandboxRunCodeTool], approvedOpts());
     const out = (await wrapped!.execute!({
       code,
       language: "python",

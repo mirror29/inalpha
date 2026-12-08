@@ -9,7 +9,8 @@
  *
  * **设计取舍**：
  * - `spawn(cmd, args, { shell: false })` 避免 shell-injection；code 作为 argv 不被解释
- * - env 只继承 PATH（最小权限），其他敏感变量（API key 等）不漏给沙盒
+ * - env 严格白名单（仅 PATH/LANG/LC_ALL/TMPDIR），不继承父进程 secret（JWT_SECRET / DATABASE_URL / API key 等）
+ * - 禁用本地 Node.js 执行（无静态 AST 审计，安全策略禁止）
  * - 超时用 spawn 自带 timeout + 自定义 SIGKILL 双保险（spawn timeout 在某些 Node 版本只发 SIGTERM）
  */
 import { spawn } from "node:child_process";
@@ -24,15 +25,38 @@ import {
   type SandboxProvider,
 } from "./provider.js";
 
-/** 把 language 翻成 spawn 命令。 */
+/** 仅允许透传给沙盒子进程的最小环境变量白名单（绝不包含任何密钥或连接串）。 */
+export const ALLOWED_SANDBOX_ENV_KEYS = ["PATH", "LANG", "LC_ALL", "TMPDIR"] as const;
+
+/**
+ * 构造最小化且经过白名单过滤的环境变量对象，防止父进程密钥泄露给子进程。
+ */
+export function buildMinimalSandboxEnv(
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const cleanEnv: NodeJS.ProcessEnv = {};
+  for (const key of ALLOWED_SANDBOX_ENV_KEYS) {
+    const value = sourceEnv[key];
+    if (typeof value === "string" && value.length > 0) {
+      cleanEnv[key] = value;
+    }
+  }
+  if (cleanEnv.PATH === undefined) {
+    cleanEnv.PATH = "";
+  }
+  return cleanEnv;
+}
+
+/** 把 language 翻成 spawn 命令；按安全策略禁用未审计的本地 Node.js 执行。 */
 function resolveCommand(lang: SandboxLanguage): { cmd: string; argsPrefix: string[] } {
   switch (lang) {
     case "python":
       // python3 -c <code>：argv 透传不走 shell，安全
       return { cmd: "python3", argsPrefix: ["-c"] };
     case "node":
-      // node -e <code>：跑 JS；CI / 本地 node 一定有
-      return { cmd: "node", argsPrefix: ["-e"] };
+      throw new Error(
+        "Local execution for language 'node' is disabled by security policy: unaudited Node.js execution is not permitted in LocalSubprocessProvider.",
+      );
     default: {
       const _exhaustive: never = lang;
       throw new Error(`unsupported sandbox language: ${_exhaustive as string}`);
@@ -67,8 +91,8 @@ export class LocalSubprocessProvider implements SandboxProvider {
 
       const child = spawn(cmd, [...argsPrefix, req.code], {
         shell: false,
-        // 最小 env —— 只继承 PATH，避免泄露 API key 等到沙盒
-        env: { PATH: process.env.PATH ?? "" },
+        // 严格白名单 env —— 仅透传必要运行变量，绝不泄露 JWT_SECRET / DATABASE_URL / API key
+        env: buildMinimalSandboxEnv(process.env),
         stdio: ["ignore", "pipe", "pipe"],
       });
 

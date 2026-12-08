@@ -29,6 +29,7 @@ from datetime import datetime
 
 from ...researchers.base import infer_asset_type
 from ..base import Analyst
+from ..untrusted_evidence import UNTRUSTED_EVIDENCE_RULES
 from ..utils import fundamentals_route, render_financial_indicators, render_web_results
 
 #: 所有 persona 共享的输出契约 —— 拼到每个具体 persona 的风格化 lens 之后。
@@ -82,7 +83,7 @@ Rules for factors:
 - ``horizon`` is normally "position" (style-driven views re-rate slowly), except for
   flow / trend driven styles which may use "swing".
 - Lacking live data → lower ``strength`` and ``confidence``; never fabricate numbers.
-""".strip()
+""".strip() + "\n\n" + UNTRUSTED_EVIDENCE_RULES
 
 
 def build_persona_system(lens: str) -> str:
