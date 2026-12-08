@@ -338,6 +338,12 @@ describe("DEFAULT_PERMISSIONS · 关键 forbidden-path / golden-path", () => {
     // "缺 notional 字段时大单意外通过" trip
     expect(engine.authorize("unknown.tool", {}).decision).toBe("ask");
   });
+
+  it("requires human approval ('ask') for sandbox.run_code regardless of timeoutMs", () => {
+    expect(engine.authorize("sandbox.run_code", { timeoutMs: 5_000 }).decision).toBe("ask");
+    expect(engine.authorize("sandbox.run_code", { timeoutMs: 60_000 }).decision).toBe("ask");
+    expect(engine.authorize("sandbox.run_code", {}).decision).toBe("ask");
+  });
 });
 
 // ────────────────────────────────────────────────────────────────────

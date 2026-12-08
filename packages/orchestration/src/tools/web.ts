@@ -31,6 +31,74 @@ async function getAuthHeaders(ctx?: ToolRequestContext): Promise<Record<string, 
   return { Authorization: `Bearer ${token}` };
 }
 
+/** Escape XML attribute characters and strip control chars from untrusted source labels. */
+export function escapeXmlAttr(raw: string): string {
+  return raw
+    .replace(/[\x00-\x1f\x7f]/g, " ")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .trim()
+    .slice(0, 512);
+}
+
+/**
+ * Wrap untrusted external web content in `<untrusted_web_content>` delimiters
+ * and neutralize any embedded closing/nested `<untrusted_web_content>` tags.
+ */
+export function wrapUntrustedWebContent(content: string, source: string): string {
+  const safeSource = escapeXmlAttr(source || "external") || "external";
+  const sanitized = content
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")
+    .replace(/<\s*(\/?)\s*untrusted_web_content\b/gi, "&lt;$1untrusted_web_content");
+  return `<untrusted_web_content source="${safeSource}">\n${sanitized}\n</untrusted_web_content>`;
+}
+
+function wrapSearchPayload(payload: unknown, fallbackSource: string): unknown {
+  if (!payload || typeof payload !== "object") return payload;
+  const record = payload as Record<string, unknown>;
+  if (!Array.isArray(record.results)) return record;
+
+  const wrappedResults = record.results.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const entry = { ...(item as Record<string, unknown>) };
+    const itemSource =
+      (typeof entry.url === "string" && entry.url) ||
+      (typeof entry.href === "string" && entry.href) ||
+      fallbackSource;
+    if (typeof entry.title === "string") {
+      entry.title = wrapUntrustedWebContent(entry.title, itemSource);
+    }
+    if (typeof entry.snippet === "string") {
+      entry.snippet = wrapUntrustedWebContent(entry.snippet, itemSource);
+    }
+    if (typeof entry.body === "string") {
+      entry.body = wrapUntrustedWebContent(entry.body, itemSource);
+    }
+    return entry;
+  });
+
+  return { ...record, results: wrappedResults };
+}
+
+function wrapFetchPayload(payload: unknown, requestedUrl: string): unknown {
+  if (!payload || typeof payload !== "object") return payload;
+  const record = { ...(payload as Record<string, unknown>) };
+  const source =
+    (typeof record.final_url === "string" && record.final_url) ||
+    (typeof record.url === "string" && record.url) ||
+    requestedUrl;
+  record.text = wrapUntrustedWebContent(
+    typeof record.text === "string" ? record.text : "",
+    source,
+  );
+  if (typeof record.title === "string" && record.title.length > 0) {
+    record.title = wrapUntrustedWebContent(record.title, source);
+  }
+  return record;
+}
+
 // ────────────────────────────────────────────────────────────────────
 // web.search
 // ────────────────────────────────────────────────────────────────────
@@ -75,7 +143,7 @@ export const webSearchTool = createTool({
     try {
       const r = await fetch(url.toString(), { headers, signal: AbortSignal.timeout(WEB_TOOL_FETCH_TIMEOUT_MS) });
       if (!r.ok) return { results: [], status: "engine_error", error: `HTTP ${r.status}` };
-      return await r.json();
+      return wrapSearchPayload(await r.json(), `web.search:${inputData.query}`);
     } catch (err) {
       return { results: [], status: "engine_error", error: String(err) };
     }
@@ -116,7 +184,7 @@ export const webSearchNewsTool = createTool({
     try {
       const r = await fetch(url.toString(), { headers, signal: AbortSignal.timeout(WEB_TOOL_FETCH_TIMEOUT_MS) });
       if (!r.ok) return { results: [], status: "engine_error", error: `HTTP ${r.status}` };
-      return await r.json();
+      return wrapSearchPayload(await r.json(), `web.search_news:${inputData.query}`);
     } catch (err) {
       return { results: [], status: "engine_error", error: String(err) };
     }
@@ -166,7 +234,7 @@ export const webFetchTool = createTool({
     try {
       const r = await fetch(url.toString(), { headers, signal: AbortSignal.timeout(WEB_TOOL_FETCH_TIMEOUT_MS) });
       if (!r.ok) return { url: inputData.url, text: "", error: `HTTP ${r.status}` };
-      return await r.json();
+      return wrapFetchPayload(await r.json(), inputData.url);
     } catch (err) {
       return { url: inputData.url, text: "", error: String(err) };
     }

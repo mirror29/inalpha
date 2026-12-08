@@ -14,15 +14,16 @@
  * - 不在 Node 侧实现 Python AST（现成 TS lib 都太老）
  * - spawn 开销 ~100ms 可接受
  *
- * **何时跳过审计**：
- * - language === "node"（spike 阶段只审计 python；node 仅靠运行时隔离）
+ * **安全策略**：
+ * - language === "node"：禁止执行（无静态 AST 审计，fail-closed 直接拒绝）
  */
 import { spawn } from "node:child_process";
 
+import { buildMinimalSandboxEnv } from "./local.js";
 import type { SandboxLanguage } from "./provider.js";
 
 export type AuditOptions = {
-  /** 必须 import 的语言（python 才审；node 自动跳过返 ok）。 */
+  /** 待审计语言（python 走静态 AST；node 按安全策略直接拒绝）。 */
   language: SandboxLanguage;
   /** 必须存在的顶层函数名（evolution loop 用 ["generate_signals"]）。 */
   requireFunctions?: readonly string[];
@@ -35,7 +36,7 @@ export type AuditResult = {
   ok: boolean;
   /** 拒绝原因列表；ok=true 时空数组。 */
   errors: readonly string[];
-  /** 实际跑审计耗时（毫秒）；node 跳过审计时为 0。 */
+  /** 实际跑审计耗时（毫秒）。 */
   durationMs: number;
 };
 
@@ -131,16 +132,21 @@ print(json.dumps({"ok": len(errors) == 0, "errors": errors}))
 /**
  * 对源码做静态 AST 审计。
  *
- * @param code   待审计的源码（python 时实际审计；node 跳过）
+ * @param code   待审计的源码（python 走 AST 审计；node 按安全策略直接拒绝）
  * @param opts   审计选项
  * @returns      AuditResult；**ok=false 时**调用方应当拒绝进入沙盒
  */
 export async function auditCode(code: string, opts: AuditOptions): Promise<AuditResult> {
   const start = performance.now();
 
-  // node 暂不审计；返回 ok 但 durationMs=0 让 caller 知道没真跑
   if (opts.language === "node") {
-    return { ok: true, errors: [], durationMs: 0 };
+    return {
+      ok: false,
+      errors: [
+        "Language 'node' is blocked by security policy: static AST audit is unavailable and unaudited local Node.js execution is disabled.",
+      ],
+      durationMs: performance.now() - start,
+    };
   }
 
   const timeoutMs = opts.timeoutMs ?? 5_000;
@@ -155,7 +161,7 @@ export async function auditCode(code: string, opts: AuditOptions): Promise<Audit
 
     const child = spawn("python3", ["-c", PYTHON_AUDIT_SCRIPT, optsJson], {
       shell: false,
-      env: { PATH: process.env.PATH ?? "" },
+      env: buildMinimalSandboxEnv(process.env),
       stdio: ["pipe", "pipe", "pipe"],
     });
 

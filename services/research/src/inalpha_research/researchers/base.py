@@ -18,6 +18,7 @@ from typing import Literal
 
 from inalpha_shared.usage import usage_stage
 
+from ..analysts.utils import wrap_untrusted_evidence
 from ..llm.client import LLMClient
 from ..schemas import AnalystBrief, DebateTurn
 
@@ -218,32 +219,34 @@ def _format_user_prompt(
         "",
         "analyst_briefs:",
     ]
+    brief_lines: list[str] = []
     for b in briefs:
         kp = "; ".join(b.key_points[:3]) if b.key_points else "(no key points)"
-        parts.append(
+        brief_lines.append(
             f"  [{b.analyst}] stance={b.stance} conf={b.confidence:.2f} "
             f"summary={b.summary} | top_points: {kp}"
         )
+    if brief_lines:
+        parts.append(wrap_untrusted_evidence("\n".join(brief_lines), source="analyst_briefs"))
 
     if history:
-        parts.append("")
-        parts.append("debate_history (oldest first):")
+        history_lines: list[str] = ["debate_history (oldest first):"]
         for turn in history:
-            parts.append(f"  Round {turn.round} {turn.role.upper()}: {turn.content}")
+            history_lines.append(f"  Round {turn.round} {turn.role.upper()}: {turn.content}")
         if role == "risk":
             # 风险官中立：不给"驳斥对手"指令（那会让它偏向某一方），改为对称
             # 列出双方最新论点，明确两边都要压测（PR #81 CR）
             latest_bull = next((t for t in reversed(history) if t.role == "bull"), None)
             latest_bear = next((t for t in reversed(history) if t.role == "bear"), None)
-            parts.append("")
-            parts.append(
+            history_lines.append("")
+            history_lines.append(
                 "latest arguments to stress-test (challenge BOTH sides symmetrically, "
                 "do not take either side):"
             )
             if latest_bull is not None:
-                parts.append(f"  BULL latest: {latest_bull.content}")
+                history_lines.append(f"  BULL latest: {latest_bull.content}")
             if latest_bear is not None:
-                parts.append(f"  BEAR latest: {latest_bear.content}")
+                history_lines.append(f"  BEAR latest: {latest_bear.content}")
         else:
             # 对手 = 多空直接对立方（显式指名）。不能用 t.role != role：Risk 每轮
             # 殿后，第 2 轮起 history 末尾必是 Risk，Bull 会被要求驳斥中立压测
@@ -254,10 +257,12 @@ def _format_user_prompt(
                 None,
             )
             if last_opponent is not None:
-                parts.append("")
-                parts.append(
+                history_lines.append("")
+                history_lines.append(
                     f"opponent_last_turn (rebut this directly!): {last_opponent.content}"
                 )
+        parts.append("")
+        parts.append(wrap_untrusted_evidence("\n".join(history_lines), source="debate_history"))
     else:
         parts.append("")
         parts.append("debate_history: (this is the first turn — make your opening case)")

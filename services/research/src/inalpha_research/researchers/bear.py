@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from ..analysts.untrusted_evidence import UNTRUSTED_EVIDENCE_RULES
 from .base import AssetType, Researcher, fundamental_note_for
 
 _ASSET_LABEL: dict[AssetType, str] = {
@@ -50,7 +51,7 @@ Return ONLY a JSON object:
 {{"argument": "<your full bearish argument as one paragraph>"}}
 
 Do not add any other keys.
-""".strip()
+""".strip() + "\n\n" + UNTRUSTED_EVIDENCE_RULES
 
 
 class BearResearcher(Researcher):

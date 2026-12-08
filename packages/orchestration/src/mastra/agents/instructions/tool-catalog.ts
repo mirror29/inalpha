@@ -170,9 +170,9 @@ export const TOOL_CATALOG = `
 - evolver.get_event_campaign —— 查 E2 代际、Forward、holdout、费用和失败状态
 
 **沙盒计算（D-9 spike，ADR-0020 第二道运行隔离）**：
-- sandbox.run_code —— 跑 python / node 小段代码做一次性计算（默认 30s 超时，60s 内 allow，更长 ask）
+- sandbox.run_code —— 跑 python 小段代码做一次性计算（需人工 ask 审批；本地 node 执行已禁用）
   - 何时用：用户给的数学公式 / 临时算法验证 / 算指标
-  - 何时不用：需要数据库 / 外部 API / 跑回测 → 用专用 tool；沙盒 env 是最小化的拿不到 secret
+  - 何时不用：需要数据库 / 外部 API / 跑回测 → 用专用 tool；沙盒 env 严格最小化，拿不到 secret
 
 **风控自检（D-9.1b · ADR-0006 §D6）**：
 - risk.describe_rules —— 列出当前加载的 RiskRule 配置（含 short_desc）

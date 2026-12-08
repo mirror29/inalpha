@@ -14,7 +14,8 @@ from datetime import datetime
 
 from ..researchers.base import infer_asset_type
 from .base import Analyst
-from .utils import fundamentals_route, render_financial_indicators
+from .untrusted_evidence import UNTRUSTED_EVIDENCE_RULES
+from .utils import fundamentals_route, render_financial_indicators, render_web_results
 
 _SYSTEM = """
 You are a fundamental / macro analyst covering ANY asset class. The user prompt
@@ -87,7 +88,7 @@ Rules for factors:
 - For non-crypto market_types, factor.kind is still macro / sentiment (factor schema
   does not yet have "earnings" / "policy" sub-kinds; encode them as macro).
 - Confidence and factor.strength should reflect data freshness.
-""".strip()
+""".strip() + "\n\n" + UNTRUSTED_EVIDENCE_RULES
 
 
 class FundamentalAnalyst(Analyst):
@@ -137,7 +138,7 @@ class FundamentalAnalyst(Analyst):
         web_block = ""
         web_results = await self._data.get_web_search(query, max_results=3)
         if web_results:
-            web_block = _render_web_results(web_results)
+            web_block = render_web_results(web_results, source="fundamental_web_search")
 
         return (
             f"asset: {symbol} @ {venue}\n"
@@ -175,14 +176,5 @@ def _render_financials(data: dict) -> str:
 
 
 def _render_web_results(results: list[dict]) -> str:
-    """Format web search results for LLM consumption."""
-    if not results:
-        return ""
-    lines = ["web_search_results (latest):"]
-    for r in results[:3]:
-        title = r.get("title", "")[:100]
-        snippet = r.get("snippet", "")[:200]
-        lines.append(f"  - {title}")
-        if snippet:
-            lines.append(f"    {snippet}")
-    return "\n".join(lines) + "\n"
+    """Format web search results for LLM consumption inside untrusted delimiters."""
+    return render_web_results(results, source="fundamental_web_search")
